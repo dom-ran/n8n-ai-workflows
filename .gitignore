@@ -1,0 +1,21 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Node (if using n8n locally)
+node_modules/
+.env
+.env.local
+
+# Credentials (never commit real keys)
+*credentials*.json
+*secret*
+*.pem
+*.key

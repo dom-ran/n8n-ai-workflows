@@ -1,0 +1,248 @@
+{
+  "name": "AI Slack Assistant",
+  "nodes": [
+    {
+      "parameters": {
+        "trigger": "message",
+        "channelId": ""
+      },
+      "id": "11aa22bb-33cc-4dd4-ee55-ff6677889900",
+      "name": "Slack Trigger",
+      "type": "n8n-nodes-base.slackTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "",
+          "name": "Slack Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if the message mentions the bot and extract relevant data\nconst items = [];\n\nfor (const item of $input.all()) {\n  const event = item.json.event || item.json;\n  const text = event.text || '';\n  const userId = event.user || '';\n  const channel = event.channel || '';\n  const threadTs = event.thread_ts || event.ts || '';\n  const ts = event.ts || '';\n  const botId = event.bot_id || null;\n  \n  // Skip messages from bots to prevent loops\n  if (botId) {\n    items.push({\n      json: {\n        shouldProcess: false,\n        reason: 'Message from bot — skipping to prevent loops'\n      }\n    });\n    continue;\n  }\n  \n  // Check if the bot is mentioned (customize the bot user ID)\n  // Also process messages in designated channels even without mention\n  const BOT_USER_ID = 'YOUR_BOT_USER_ID'; // Replace with actual bot user ID\n  const isMentioned = text.includes(`<@${BOT_USER_ID}>`) || text.toLowerCase().includes('@assistant');\n  \n  // Clean the message text (remove bot mention)\n  const cleanedText = text\n    .replace(new RegExp(`<@${BOT_USER_ID}>`, 'g'), '')\n    .replace(/@assistant/gi, '')\n    .trim();\n  \n  items.push({\n    json: {\n      shouldProcess: isMentioned && cleanedText.length > 0,\n      message: cleanedText,\n      originalMessage: text,\n      userId,\n      channel,\n      threadTs,\n      messageTs: ts,\n      isMentioned\n    }\n  });\n}\n\nreturn items;"
+      },
+      "id": "22bb33cc-44dd-4ee5-ff66-778899001122",
+      "name": "Check Bot Mention",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "1",
+              "leftValue": "={{ $json.shouldProcess }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "33cc44dd-55ee-4ff6-a778-899001122334",
+      "name": "Should Process?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [760, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 1500, system: 'You are a helpful AI assistant embedded in a Slack workspace. You answer questions clearly and concisely, formatted for Slack (use *bold*, _italic_, and bullet points where appropriate). Keep responses focused and under 300 words unless the question requires a detailed explanation. If you do not know the answer, say so honestly rather than guessing. Always be professional and friendly.', messages: [{ role: 'user', content: $json.message }] }) }}"
+      },
+      "id": "44dd55ee-66ff-4a77-8899-001122334455",
+      "name": "Claude - Generate Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Claude's response text\nconst items = [];\n\nfor (const item of $input.all()) {\n  const response = item.json.content?.[0]?.text || 'Sorry, I was unable to generate a response. Please try again.';\n  const slackData = $('Check Bot Mention').first().json;\n  \n  items.push({\n    json: {\n      response,\n      channel: slackData.channel,\n      threadTs: slackData.threadTs || slackData.messageTs,\n      userId: slackData.userId,\n      originalMessage: slackData.message,\n      respondedAt: new Date().toISOString()\n    }\n  });\n}\n\nreturn items;"
+      },
+      "id": "55ee66ff-77a8-4899-0011-223344556677",
+      "name": "Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1280, 200]
+    },
+    {
+      "parameters": {
+        "operation": "sendMessage",
+        "channel": {
+          "mode": "id",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.response }}",
+        "otherOptions": {
+          "thread_ts": "={{ $json.threadTs }}"
+        }
+      },
+      "id": "66ff77a8-8990-4011-2233-445566778899",
+      "name": "Reply in Thread",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1540, 200],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "",
+          "name": "Slack Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "Q&A Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.respondedAt }}",
+            "user_id": "={{ $json.userId }}",
+            "channel": "={{ $json.channel }}",
+            "question": "={{ $json.originalMessage }}",
+            "response": "={{ $json.response }}",
+            "thread_ts": "={{ $json.threadTs }}"
+          },
+          "matchingColumns": ["timestamp"]
+        }
+      },
+      "id": "77a88990-0112-4233-4455-667788990011",
+      "name": "Log Q&A to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1800, 200],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets Account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Slack Trigger": {
+      "main": [
+        [
+          {
+            "node": "Check Bot Mention",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Bot Mention": {
+      "main": [
+        [
+          {
+            "node": "Should Process?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Process?": {
+      "main": [
+        [
+          {
+            "node": "Claude - Generate Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Claude - Generate Response": {
+      "main": [
+        [
+          {
+            "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Response": {
+      "main": [
+        [
+          {
+            "node": "Reply in Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply in Thread": {
+      "main": [
+        [
+          {
+            "node": "Log Q&A to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "AI",
+      "id": "1"
+    },
+    {
+      "name": "Slack Bot",
+      "id": "6"
+    }
+  ]
+}

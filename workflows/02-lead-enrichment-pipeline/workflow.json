@@ -1,0 +1,335 @@
+{
+  "name": "Lead Enrichment Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "documentId": {
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "Leads"
+        },
+        "event": "rowAdded"
+      },
+      "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      "name": "Google Sheets Trigger",
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build the company website URL from the company name\nconst items = [];\n\nfor (const item of $input.all()) {\n  const companyName = item.json.company_name || item.json.Company || '';\n  const website = item.json.website || item.json.Website || '';\n  \n  let url = website;\n  if (!url) {\n    // Try to construct a URL from the company name\n    const slug = companyName.toLowerCase()\n      .replace(/[^a-z0-9\\s-]/g, '')\n      .replace(/\\s+/g, '')\n      .trim();\n    url = `https://www.${slug}.com`;\n  }\n  \n  // Ensure URL has protocol\n  if (url && !url.startsWith('http')) {\n    url = 'https://' + url;\n  }\n  \n  items.push({\n    json: {\n      companyName: companyName,\n      website: url,\n      originalRow: item.json\n    }\n  });\n}\n\nreturn items;"
+      },
+      "id": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
+      "name": "Prepare Company URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.website }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f",
+      "name": "Fetch Company Website",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clean HTML content for Claude processing\nconst items = [];\n\nfor (const item of $input.all()) {\n  let html = item.json.data || item.json.body || '';\n  \n  if (typeof html !== 'string') {\n    html = JSON.stringify(html);\n  }\n  \n  // Remove script and style tags with content\n  html = html.replace(/<script[^>]*>[\\s\\S]*?<\\/script>/gi, '');\n  html = html.replace(/<style[^>]*>[\\s\\S]*?<\\/style>/gi, '');\n  html = html.replace(/<noscript[^>]*>[\\s\\S]*?<\\/noscript>/gi, '');\n  \n  // Remove HTML tags but keep text content\n  html = html.replace(/<[^>]+>/g, ' ');\n  \n  // Clean up whitespace\n  html = html.replace(/\\s+/g, ' ').trim();\n  \n  // Decode HTML entities\n  html = html.replace(/&amp;/g, '&')\n    .replace(/&lt;/g, '<')\n    .replace(/&gt;/g, '>')\n    .replace(/&quot;/g, '\"')\n    .replace(/&#39;/g, \"'\"\n    ).replace(/&nbsp;/g, ' ');\n  \n  // Truncate to avoid token limits\n  const maxChars = 8000;\n  if (html.length > maxChars) {\n    html = html.substring(0, maxChars) + '... [truncated]';\n  }\n  \n  const prevData = $('Prepare Company URL').first().json;\n  \n  items.push({\n    json: {\n      companyName: prevData.companyName,\n      website: prevData.website,\n      websiteText: html,\n      fetchSuccess: !item.json.error,\n      originalRow: prevData.originalRow\n    }\n  });\n}\n\nreturn items;"
+      },
+      "id": "4d5e6f7a-8b9c-4d0e-1f2a-3b4c5d6e7f8a",
+      "name": "Clean HTML Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1020, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 1500, messages: [{ role: 'user', content: 'You are a B2B lead research analyst. Analyze the following company website content and provide a structured enrichment profile.\\n\\nCompany Name: ' + $json.companyName + '\\nWebsite: ' + $json.website + '\\nWebsite Content:\\n' + $json.websiteText + '\\n\\nReturn a JSON object with these fields:\\n- company_name: Official company name\\n- industry: Primary industry (e.g., SaaS, E-commerce, Healthcare, FinTech)\\n- company_size: Estimated size (Startup/SMB/Mid-Market/Enterprise)\\n- employee_count_estimate: Rough estimate or range (e.g., \"10-50\", \"500+\")\\n- description: One-sentence company description\\n- products_services: Array of main products or services\\n- tech_stack_signals: Array of any technologies mentioned or detected\\n- target_market: Who they sell to (B2B/B2C/Both)\\n- value_proposition: Their main value prop in one sentence\\n- headquarters: Location if mentioned, otherwise \"Unknown\"\\n- founded_year: Year if mentioned, otherwise null\\n- icp_score: Score 1-10 based on how well they match a typical B2B SaaS buyer persona (considers: company size, tech-savviness, likely budget, growth signals)\\n- icp_reasoning: One sentence explaining the score\\n\\nReturn ONLY the JSON object.' }] }) }}"
+      },
+      "id": "5e6f7a8b-9c0d-4e1f-2a3b-4c5d6e7f8a9b",
+      "name": "Claude - Enrich Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1280, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude enrichment response\nconst items = [];\n\nfor (const item of $input.all()) {\n  try {\n    const content = item.json.content?.[0]?.text || '';\n    \n    let enrichedData;\n    try {\n      const jsonStr = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n      enrichedData = JSON.parse(jsonStr);\n    } catch (e) {\n      enrichedData = { parse_error: e.message, raw: content };\n    }\n    \n    const originalRow = $('Clean HTML Content').first().json.originalRow;\n    \n    items.push({\n      json: {\n        ...enrichedData,\n        products_services: Array.isArray(enrichedData.products_services) \n          ? enrichedData.products_services.join(', ') \n          : enrichedData.products_services,\n        tech_stack_signals: Array.isArray(enrichedData.tech_stack_signals) \n          ? enrichedData.tech_stack_signals.join(', ') \n          : enrichedData.tech_stack_signals,\n        enriched_at: new Date().toISOString(),\n        website: $('Clean HTML Content').first().json.website\n      }\n    });\n  } catch (e) {\n    items.push({\n      json: { error: 'Failed to parse enrichment', details: e.message }\n    });\n  }\n}\n\nreturn items;"
+      },
+      "id": "6f7a8b9c-0d1e-4f2a-3b4c-5d6e7f8a9b0c",
+      "name": "Parse Enrichment Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 300]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "Leads"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "company_name": "={{ $json.company_name }}",
+            "industry": "={{ $json.industry }}",
+            "company_size": "={{ $json.company_size }}",
+            "employee_count_estimate": "={{ $json.employee_count_estimate }}",
+            "description": "={{ $json.description }}",
+            "products_services": "={{ $json.products_services }}",
+            "tech_stack_signals": "={{ $json.tech_stack_signals }}",
+            "target_market": "={{ $json.target_market }}",
+            "value_proposition": "={{ $json.value_proposition }}",
+            "headquarters": "={{ $json.headquarters }}",
+            "icp_score": "={{ $json.icp_score }}",
+            "icp_reasoning": "={{ $json.icp_reasoning }}",
+            "website": "={{ $json.website }}",
+            "enriched_at": "={{ $json.enriched_at }}"
+          },
+          "matchingColumns": ["company_name"]
+        }
+      },
+      "id": "7a8b9c0d-1e2f-4a3b-4c5d-6e7f8a9b0c1d",
+      "name": "Update Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1800, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "1",
+              "leftValue": "={{ $json.icp_score }}",
+              "rightValue": 7,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "8b9c0d1e-2f3a-4b4c-5d6e-7f8a9b0c1d2e",
+      "name": "High Score Filter",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2060, 300]
+    },
+    {
+      "parameters": {
+        "operation": "sendMessage",
+        "channel": {
+          "mode": "name",
+          "value": "#leads"
+        },
+        "text": "=:star: *High-Score Lead Enriched*\n\n*Company:* {{ $('Parse Enrichment Data').first().json.company_name }}\n*Industry:* {{ $('Parse Enrichment Data').first().json.industry }}\n*Size:* {{ $('Parse Enrichment Data').first().json.company_size }} (~{{ $('Parse Enrichment Data').first().json.employee_count_estimate }} employees)\n*ICP Score:* {{ $('Parse Enrichment Data').first().json.icp_score }}/10\n*Why:* {{ $('Parse Enrichment Data').first().json.icp_reasoning }}\n*Website:* {{ $('Parse Enrichment Data').first().json.website }}\n\n_{{ $('Parse Enrichment Data').first().json.description }}_"
+      },
+      "id": "9c0d1e2f-3a4b-4c5d-6e7f-8a9b0c1d2e3f",
+      "name": "Slack - High Score Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2320, 200],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "",
+          "name": "Slack Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// No-op for low-score leads — just log\nreturn $input.all().map(item => ({\n  json: {\n    status: 'low_score_lead',\n    company: item.json.company_name,\n    score: item.json.icp_score,\n    note: 'Lead enriched but below ICP threshold. No Slack notification sent.'\n  }\n}));"
+      },
+      "id": "0d1e2f3a-4b5c-4d6e-7f8a-9b0c1d2e3f4a",
+      "name": "Log Low Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2320, 420]
+    }
+  ],
+  "connections": {
+    "Google Sheets Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Company URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Company URL": {
+      "main": [
+        [
+          {
+            "node": "Fetch Company Website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Company Website": {
+      "main": [
+        [
+          {
+            "node": "Clean HTML Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean HTML Content": {
+      "main": [
+        [
+          {
+            "node": "Claude - Enrich Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Enrich Lead": {
+      "main": [
+        [
+          {
+            "node": "Parse Enrichment Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Enrichment Data": {
+      "main": [
+        [
+          {
+            "node": "Update Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "High Score Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High Score Filter": {
+      "main": [
+        [
+          {
+            "node": "Slack - High Score Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Low Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "AI",
+      "id": "1"
+    },
+    {
+      "name": "Lead Generation",
+      "id": "3"
+    }
+  ]
+}

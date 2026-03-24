@@ -1,0 +1,417 @@
+{
+  "name": "AI Email Classifier & Auto-Responder",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {
+          "includeSpamTrash": false
+        }
+      },
+      "id": "aa11bb22-cc33-4dd4-ee55-ff6677889900",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare email content for Claude classification\nconst items = [];\n\nfor (const item of $input.all()) {\n  const subject = item.json.subject || '';\n  const from = item.json.from?.text || item.json.from || '';\n  const body = item.json.text || item.json.snippet || '';\n  const to = item.json.to?.text || item.json.to || '';\n  const date = item.json.date || '';\n  const messageId = item.json.id || item.json.messageId || '';\n  const threadId = item.json.threadId || '';\n  \n  // Truncate body to avoid token limits\n  const maxBodyLength = 4000;\n  const truncatedBody = body.length > maxBodyLength \n    ? body.substring(0, maxBodyLength) + '... [truncated]' \n    : body;\n  \n  items.push({\n    json: {\n      messageId,\n      threadId,\n      subject,\n      from,\n      to,\n      date,\n      body: truncatedBody,\n      fullBody: body\n    }\n  });\n}\n\nreturn items;"
+      },
+      "id": "bb22cc33-dd44-4ee5-ff66-778899001122",
+      "name": "Prepare Email Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 1500, messages: [{ role: 'user', content: 'You are an email classification and triage system. Classify the following email and generate an appropriate action plan.\\n\\nFrom: ' + $json.from + '\\nSubject: ' + $json.subject + '\\nBody:\\n' + $json.body + '\\n\\nClassify this email into exactly ONE of these categories:\\n- \"urgent\": Time-sensitive matters requiring immediate attention (deadlines, emergencies, VIP clients)\\n- \"support\": Customer support requests, bug reports, help needed\\n- \"inquiry\": Sales inquiries, partnership proposals, general business questions\\n- \"spam\": Marketing spam, unsolicited promotions, phishing attempts\\n- \"internal\": Team communications, meeting invites, status updates\\n- \"financial\": Invoices, payment confirmations, billing questions\\n\\nReturn a JSON object with:\\n- category: One of the categories above\\n- confidence: 0.0 to 1.0\\n- priority: \"high\", \"medium\", or \"low\"\\n- summary: One-sentence summary of the email\\n- suggested_action: What to do with this email\\n- draft_response: If category is \"support\" or \"inquiry\", draft a professional response. Otherwise null.\\n- labels: Array of suggested Gmail labels (e.g., [\"client\", \"billing\", \"urgent\"])\\n\\nReturn ONLY the JSON object.' }] }) }}"
+      },
+      "id": "cc33dd44-ee55-4ff6-a788-99001122334",
+      "name": "Claude - Classify Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude's classification response\nconst items = [];\n\nfor (const item of $input.all()) {\n  try {\n    const content = item.json.content?.[0]?.text || '';\n    \n    let classification;\n    try {\n      const jsonStr = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n      classification = JSON.parse(jsonStr);\n    } catch (e) {\n      classification = {\n        category: 'inquiry',\n        confidence: 0,\n        priority: 'medium',\n        summary: 'Failed to classify',\n        suggested_action: 'Manual review needed',\n        draft_response: null,\n        labels: [],\n        parse_error: e.message\n      };\n    }\n    \n    const emailData = $('Prepare Email Data').first().json;\n    \n    items.push({\n      json: {\n        ...classification,\n        email: emailData\n      }\n    });\n  } catch (e) {\n    items.push({\n      json: { error: 'Classification failed', details: e.message }\n    });\n  }\n}\n\nreturn items;"
+      },
+      "id": "dd44ee55-ff66-4a78-8990-0112233445566",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1020, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "urgent",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": "Urgent"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "support",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": "Support"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "spam",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": "Spam"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "inquiry",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": "Inquiry"
+            }
+          ],
+          "fallbackOutput": "Other"
+        }
+      },
+      "id": "ee55ff66-a778-4899-0011-223344556677",
+      "name": "Route by Category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1280, 300]
+    },
+    {
+      "parameters": {
+        "operation": "sendMessage",
+        "channel": {
+          "mode": "name",
+          "value": "#urgent"
+        },
+        "text": "=:rotating_light: *URGENT EMAIL*\n\n*From:* {{ $json.email.from }}\n*Subject:* {{ $json.email.subject }}\n*Priority:* {{ $json.priority }}\n\n*Summary:* {{ $json.summary }}\n*Suggested Action:* {{ $json.suggested_action }}\n\n_Confidence: {{ $json.confidence }}_"
+      },
+      "id": "ff66a778-8990-4011-2233-445566778899",
+      "name": "Slack - Urgent Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1560, 100],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "",
+          "name": "Slack Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "reply",
+        "messageId": "={{ $json.email.messageId }}",
+        "message": "={{ $json.draft_response }}",
+        "options": {}
+      },
+      "id": "a7788990-0112-4233-4455-667788990011",
+      "name": "Gmail - Draft Support Reply",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1560, 260],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "markAsRead",
+        "messageId": "={{ $json.email.messageId }}"
+      },
+      "id": "b8899001-1223-4344-5566-778899001122",
+      "name": "Gmail - Archive Spam",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1560, 420],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "Email Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date": "={{ $json.email.date }}",
+            "from": "={{ $json.email.from }}",
+            "subject": "={{ $json.email.subject }}",
+            "category": "={{ $json.category }}",
+            "priority": "={{ $json.priority }}",
+            "summary": "={{ $json.summary }}",
+            "confidence": "={{ $json.confidence }}",
+            "suggested_action": "={{ $json.suggested_action }}",
+            "labels": "={{ $json.labels?.join(', ') || '' }}"
+          },
+          "matchingColumns": ["subject", "from"]
+        }
+      },
+      "id": "c9900112-2334-4455-6677-889900112233",
+      "name": "Log Inquiry to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1560, 560],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "Email Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date": "={{ $json.email.date }}",
+            "from": "={{ $json.email.from }}",
+            "subject": "={{ $json.email.subject }}",
+            "category": "={{ $json.category }}",
+            "priority": "={{ $json.priority }}",
+            "summary": "={{ $json.summary }}",
+            "confidence": "={{ $json.confidence }}",
+            "suggested_action": "={{ $json.suggested_action }}",
+            "labels": "={{ $json.labels?.join(', ') || '' }}"
+          },
+          "matchingColumns": ["subject", "from"]
+        }
+      },
+      "id": "d0011223-3445-4566-7788-990011223344",
+      "name": "Log Other to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1560, 700],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets Account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Email Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Email Data": {
+      "main": [
+        [
+          {
+            "node": "Claude - Classify Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Classify Email": {
+      "main": [
+        [
+          {
+            "node": "Parse Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Classification": {
+      "main": [
+        [
+          {
+            "node": "Route by Category",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Category": {
+      "main": [
+        [
+          {
+            "node": "Slack - Urgent Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail - Draft Support Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail - Archive Spam",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Inquiry to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Other to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "AI",
+      "id": "1"
+    },
+    {
+      "name": "Email Automation",
+      "id": "5"
+    }
+  ]
+}

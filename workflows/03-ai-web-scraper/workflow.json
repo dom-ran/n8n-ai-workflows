@@ -1,0 +1,293 @@
+{
+  "name": "AI Web Scraper (Scheduled)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "a1a1a1a1-b2b2-4c3c-d4d4-e5e5e5e5e5e5",
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "URLs"
+        },
+        "options": {}
+      },
+      "id": "b2b2b2b2-c3c3-4d4d-e5e5-f6f6f6f6f6f6",
+      "name": "Read URLs from Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [500, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url || $json.URL }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "c3c3c3c3-d4d4-4e5e-f6f6-a7a7a7a7a7a7",
+      "name": "Fetch Web Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clean HTML and extract meaningful text content\nconst items = [];\n\nfor (const item of $input.all()) {\n  let html = item.json.data || item.json.body || '';\n  const url = $('Read URLs from Sheets').first().json.url || $('Read URLs from Sheets').first().json.URL || '';\n  const extractionType = $('Read URLs from Sheets').first().json.extraction_type || 'general';\n  \n  if (typeof html !== 'string') {\n    html = JSON.stringify(html);\n  }\n  \n  // Remove non-content elements\n  html = html.replace(/<script[^>]*>[\\s\\S]*?<\\/script>/gi, '');\n  html = html.replace(/<style[^>]*>[\\s\\S]*?<\\/style>/gi, '');\n  html = html.replace(/<nav[^>]*>[\\s\\S]*?<\\/nav>/gi, '');\n  html = html.replace(/<footer[^>]*>[\\s\\S]*?<\\/footer>/gi, '');\n  html = html.replace(/<header[^>]*>[\\s\\S]*?<\\/header>/gi, '');\n  html = html.replace(/<!--[\\s\\S]*?-->/g, '');\n  \n  // Remove tags but keep text\n  html = html.replace(/<[^>]+>/g, ' ');\n  \n  // Clean whitespace and entities\n  html = html.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n    .replace(/&quot;/g, '\"').replace(/&#39;/g, \"'\").replace(/&nbsp;/g, ' ');\n  html = html.replace(/\\s+/g, ' ').trim();\n  \n  // Truncate\n  const maxChars = 10000;\n  if (html.length > maxChars) {\n    html = html.substring(0, maxChars) + '... [truncated]';\n  }\n  \n  items.push({\n    json: {\n      url: url,\n      extractionType: extractionType,\n      cleanedText: html,\n      fetchSuccess: !item.json.error,\n      scrapedAt: new Date().toISOString()\n    }\n  });\n}\n\nreturn items;"
+      },
+      "id": "d4d4d4d4-e5e5-4f6f-a7a7-b8b8b8b8b8b8",
+      "name": "Clean HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1020, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 2048, messages: [{ role: 'user', content: 'You are a web scraping data extraction specialist. Extract structured data from the following web page content.\\n\\nURL: ' + $json.url + '\\nExtraction Type: ' + $json.extractionType + '\\nPage Content:\\n' + $json.cleanedText + '\\n\\nBased on the extraction type, extract the most relevant structured data. Return a JSON object with:\\n- source_url: The URL scraped\\n- page_title: The page title or main heading\\n- extraction_type: The type of extraction performed\\n- items: Array of extracted items. Each item should have relevant fields based on content type. For example:\\n  - Products: { name, price, description, availability, url }\\n  - Job listings: { title, company, location, salary, url }\\n  - News/articles: { title, date, author, summary, url }\\n  - Directory/listings: { name, category, description, contact, url }\\n  - General: { title, content, date, category }\\n- item_count: Number of items extracted\\n- extraction_notes: Any notes about data quality or completeness\\n\\nReturn ONLY the JSON object.' }] }) }}"
+      },
+      "id": "e5e5e5e5-f6f6-4a7a-b8b8-c9c9c9c9c9c9",
+      "name": "Claude - Extract Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1280, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude's extraction and prepare for storage\nconst items = [];\n\nfor (const item of $input.all()) {\n  try {\n    const content = item.json.content?.[0]?.text || '';\n    \n    let extractedData;\n    try {\n      const jsonStr = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n      extractedData = JSON.parse(jsonStr);\n    } catch (e) {\n      extractedData = { parse_error: e.message, raw: content };\n    }\n    \n    const scrapedAt = $('Clean HTML').first().json.scrapedAt;\n    \n    // Flatten items for Airtable — each extracted item becomes a row\n    if (Array.isArray(extractedData.items)) {\n      for (const extracted of extractedData.items) {\n        items.push({\n          json: {\n            source_url: extractedData.source_url || $('Clean HTML').first().json.url,\n            extraction_type: extractedData.extraction_type,\n            item_data: JSON.stringify(extracted),\n            item_title: extracted.name || extracted.title || 'Untitled',\n            item_description: extracted.description || extracted.summary || extracted.content || '',\n            scraped_at: scrapedAt,\n            batch_item_count: extractedData.item_count || extractedData.items.length\n          }\n        });\n      }\n    } else {\n      items.push({\n        json: {\n          source_url: extractedData.source_url || $('Clean HTML').first().json.url,\n          extraction_type: extractedData.extraction_type || 'unknown',\n          item_data: JSON.stringify(extractedData),\n          item_title: 'Full extraction',\n          item_description: extractedData.extraction_notes || '',\n          scraped_at: scrapedAt,\n          batch_item_count: 1\n        }\n      });\n    }\n  } catch (e) {\n    items.push({\n      json: { error: 'Parsing failed', details: e.message }\n    });\n  }\n}\n\nreturn items;"
+      },
+      "id": "f6f6f6f6-a7a7-4b8b-c9c9-d0d0d0d0d0d0",
+      "name": "Parse Extracted Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 300]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "mode": "id",
+          "value": ""
+        },
+        "table": {
+          "mode": "name",
+          "value": "Scraped Data"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Source URL": "={{ $json.source_url }}",
+            "Extraction Type": "={{ $json.extraction_type }}",
+            "Item Title": "={{ $json.item_title }}",
+            "Item Description": "={{ $json.item_description }}",
+            "Item Data (JSON)": "={{ $json.item_data }}",
+            "Scraped At": "={{ $json.scraped_at }}",
+            "Batch Item Count": "={{ $json.batch_item_count }}"
+          }
+        }
+      },
+      "id": "a7a7a7a7-b8b8-4c9c-d0d0-e1e1e1e1e1e1",
+      "name": "Save to Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [1800, 300],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "",
+          "name": "Airtable API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Compare with previous scrape data to detect changes\n// This node summarizes what was found for the Slack notification\nconst items = $input.all();\nconst totalItems = items.length;\nconst sources = [...new Set(items.map(i => i.json.source_url))];\n\nconst summary = {\n  total_items_scraped: totalItems,\n  sources_processed: sources.length,\n  source_list: sources.join(', '),\n  timestamp: new Date().toISOString(),\n  items_by_source: {}\n};\n\nfor (const item of items) {\n  const src = item.json.source_url || 'unknown';\n  if (!summary.items_by_source[src]) {\n    summary.items_by_source[src] = 0;\n  }\n  summary.items_by_source[src]++;\n}\n\nconst sourceBreakdown = Object.entries(summary.items_by_source)\n  .map(([url, count]) => `  - ${url}: ${count} items`)\n  .join('\\n');\n\nreturn [{\n  json: {\n    ...summary,\n    sourceBreakdown: sourceBreakdown\n  }\n}];"
+      },
+      "id": "b8b8b8b8-c9c9-4d0d-e1e1-f2f2f2f2f2f2",
+      "name": "Summarize Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2060, 300]
+    },
+    {
+      "parameters": {
+        "operation": "sendMessage",
+        "channel": {
+          "mode": "name",
+          "value": "#scraping"
+        },
+        "text": "=:spider_web: *Daily Scrape Complete*\n\n*Sources processed:* {{ $json.sources_processed }}\n*Total items extracted:* {{ $json.total_items_scraped }}\n*Timestamp:* {{ $json.timestamp }}\n\n*Breakdown:*\n{{ $json.sourceBreakdown }}\n\n_Data saved to Airtable._"
+      },
+      "id": "c9c9c9c9-d0d0-4e1e-f2f2-a3a3a3a3a3a3",
+      "name": "Slack - Scrape Report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2320, 300],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "",
+          "name": "Slack Account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily Schedule": {
+      "main": [
+        [
+          {
+            "node": "Read URLs from Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read URLs from Sheets": {
+      "main": [
+        [
+          {
+            "node": "Fetch Web Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Web Page": {
+      "main": [
+        [
+          {
+            "node": "Clean HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean HTML": {
+      "main": [
+        [
+          {
+            "node": "Claude - Extract Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Extract Data": {
+      "main": [
+        [
+          {
+            "node": "Parse Extracted Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Extracted Data": {
+      "main": [
+        [
+          {
+            "node": "Save to Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Airtable": {
+      "main": [
+        [
+          {
+            "node": "Summarize Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Results": {
+      "main": [
+        [
+          {
+            "node": "Slack - Scrape Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "AI",
+      "id": "1"
+    },
+    {
+      "name": "Web Scraping",
+      "id": "4"
+    }
+  ]
+}

@@ -39,6 +39,16 @@ A Slack bot that answers questions using Claude. Mention the bot in a channel, i
 Slack Trigger → Claude API → Thread Reply → Google Sheets Log
 ```
 
+### 06 — [GHL AI Lead Router](workflows/06-ghl-ai-lead-router/)
+Classifies, scores, and routes new GoHighLevel contacts using Claude. Hot leads get instant personalized SMS + Slack alerts. Warm leads enter an email nurture sequence. Cold leads and spam are logged for review. Writes AI-generated tags and scores back to GHL custom fields.
+
+```
+GHL Webhook → Normalize → Claude API → Update GHL Tags → Route by Urgency
+                                                            ├── HOT  → SMS + Slack Alert
+                                                            ├── WARM → Email Nurture
+                                                            └── COLD → Log
+```
+
 ## Quick Start
 
 ### Prerequisites
@@ -66,7 +76,8 @@ See the [Setup Guide](docs/setup-guide.md) for detailed credential and service c
 | **Google Sheets** | 01, 02, 03, 04, 05 | Data storage, triggers, logging |
 | **Slack** | 01, 02, 03, 04, 05 | Notifications, alerts, bot interface |
 | **Airtable** | 03 | Structured data storage for scraped content |
-| **HTTP Request** | 02, 03 | Website fetching, API calls |
+| **GoHighLevel API** | 06 | CRM contact management, SMS/email delivery, lead routing |
+| **HTTP Request** | 02, 03, 06 | Website fetching, API calls |
 | **Code (JavaScript)** | All workflows | Data transformation, HTML cleaning, parsing |
 
 ## Repository Structure
@@ -91,7 +102,10 @@ n8n-ai-workflows/
     ├── 04-ai-email-classifier/
     │   ├── workflow.json
     │   └── README.md
-    └── 05-ai-slack-assistant/
+    ├── 05-ai-slack-assistant/
+    │   ├── workflow.json
+    │   └── README.md
+    └── 06-ghl-ai-lead-router/
         ├── workflow.json
         └── README.md
 ```

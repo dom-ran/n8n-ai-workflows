@@ -1,0 +1,431 @@
+{
+  "name": "GHL AI Lead Router",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ghl-lead-intake",
+        "options": {
+          "responseMode": "responseNode"
+        }
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-111111111111",
+      "name": "GHL Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "ghl-lead-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract and normalize contact data from GHL webhook payload\nconst items = [];\n\nfor (const item of $input.all()) {\n  const body = item.json.body || item.json;\n  \n  // GHL sends contact data in various formats depending on the trigger\n  const contact = {\n    id: body.contact_id || body.id || body.contactId || '',\n    firstName: body.first_name || body.firstName || body.contact?.first_name || '',\n    lastName: body.last_name || body.lastName || body.contact?.last_name || '',\n    email: body.email || body.contact?.email || '',\n    phone: body.phone || body.contact?.phone || '',\n    source: body.source || body.lead_source || body.contact?.source || 'unknown',\n    tags: body.tags || body.contact?.tags || [],\n    customFields: body.custom_fields || body.customFields || body.contact?.custom_fields || {},\n    message: body.message || body.notes || body.contact?.notes || '',\n    formData: body.form_data || body.formData || {},\n    dateAdded: body.date_added || body.dateAdded || new Date().toISOString(),\n    locationId: body.location_id || body.locationId || ''\n  };\n  \n  // Build a summary string for Claude to analyze\n  const contactSummary = [\n    `Name: ${contact.firstName} ${contact.lastName}`.trim(),\n    contact.email ? `Email: ${contact.email}` : '',\n    contact.phone ? `Phone: ${contact.phone}` : '',\n    contact.source ? `Source: ${contact.source}` : '',\n    contact.message ? `Message: ${contact.message}` : '',\n    contact.tags.length ? `Tags: ${(Array.isArray(contact.tags) ? contact.tags : [contact.tags]).join(', ')}` : '',\n    Object.keys(contact.formData).length ? `Form Data: ${JSON.stringify(contact.formData)}` : '',\n    Object.keys(contact.customFields).length ? `Custom Fields: ${JSON.stringify(contact.customFields)}` : ''\n  ].filter(Boolean).join('\\n');\n  \n  items.push({\n    json: {\n      contact,\n      contactSummary,\n      rawPayload: body\n    }\n  });\n}\n\nreturn items;"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-222222222222",
+      "name": "Normalize Contact Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 1000, messages: [{ role: 'user', content: 'You are an AI lead qualification and routing assistant for a business using GoHighLevel CRM. Analyze the following new contact and classify them.\\n\\n--- CONTACT DATA ---\\n' + $json.contactSummary + '\\n--- END ---\\n\\nReturn a JSON object with these fields:\\n- intent: One of [\"booking\", \"quote_request\", \"support\", \"general_inquiry\", \"spam\"]\\n- urgency: One of [\"hot\" (ready to buy/book now), \"warm\" (interested, needs nurture), \"cold\" (just browsing), \"spam\"]\\n- lead_score: Integer 1-10 (10 = highest quality)\\n- score_reasoning: One sentence explaining the score\\n- recommended_pipeline: The GHL pipeline stage to assign. One of [\"New Lead\", \"Appointment Booking\", \"Quote Follow-Up\", \"Nurture Sequence\", \"Not Qualified\"]\\n- recommended_action: One of [\"send_booking_link\", \"send_quote_form\", \"add_to_nurture\", \"assign_to_agent\", \"mark_spam\"]\\n- personalized_sms: A short, friendly SMS message (under 160 chars) appropriate for the lead type. Use their first name if available. Do NOT include any placeholder brackets.\\n- personalized_email_subject: A short email subject line\\n- personalized_email_body: A brief, professional email (3-4 sentences) acknowledging their inquiry and suggesting next steps. Use their first name if available.\\n\\nReturn ONLY the JSON object, no markdown formatting.' }] }) }}"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-333333333333",
+      "name": "Claude - Classify & Route",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude's classification response\nconst items = [];\n\nfor (const item of $input.all()) {\n  try {\n    const content = item.json.content?.[0]?.text || '';\n    \n    let classification;\n    try {\n      const jsonStr = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n      classification = JSON.parse(jsonStr);\n    } catch (e) {\n      classification = {\n        intent: 'general_inquiry',\n        urgency: 'warm',\n        lead_score: 5,\n        score_reasoning: 'Could not parse classification — defaulting to manual review',\n        recommended_pipeline: 'New Lead',\n        recommended_action: 'assign_to_agent',\n        personalized_sms: 'Thanks for reaching out! We received your inquiry and will get back to you shortly.',\n        personalized_email_subject: 'We received your inquiry',\n        personalized_email_body: 'Thank you for reaching out. We received your inquiry and a team member will follow up with you shortly.'\n      };\n    }\n    \n    const contact = $('Normalize Contact Data').first().json.contact;\n    \n    items.push({\n      json: {\n        contact,\n        classification,\n        processedAt: new Date().toISOString()\n      }\n    });\n  } catch (e) {\n    items.push({\n      json: { error: 'Failed to parse classification', details: e.message }\n    });\n  }\n}\n\nreturn items;"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-444444444444",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1020, 300]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{ $json.contact.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tags: ['ai-scored', 'score-' + $json.classification.lead_score, $json.classification.urgency, $json.classification.intent], customFields: [{ key: 'ai_lead_score', value: String($json.classification.lead_score) }, { key: 'ai_intent', value: $json.classification.intent }, { key: 'ai_urgency', value: $json.classification.urgency }, { key: 'ai_pipeline_recommendation', value: $json.classification.recommended_pipeline }, { key: 'ai_score_reasoning', value: $json.classification.score_reasoning }] }) }}"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-555555555555",
+      "name": "GHL - Update Contact Tags",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1280, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "GHL API Key"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "rules": [
+            {
+              "outputKey": "hot_lead",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.classification.urgency }}",
+                    "rightValue": "hot",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "warm_lead",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.classification.urgency }}",
+                    "rightValue": "warm",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "cold_or_spam",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.classification.urgency }}",
+                    "rightValue": "cold",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true
+            }
+          ],
+          "fallbackOutput": "cold_or_spam"
+        }
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-666666666666",
+      "name": "Route by Urgency",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1540, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{ $('Parse Classification').first().json.contact.id }}/campaigns/{{ $env.GHL_HOT_LEAD_WORKFLOW_ID || 'YOUR_WORKFLOW_ID' }}/schedule",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'sms', message: $('Parse Classification').first().json.classification.personalized_sms }) }}"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-777777777777",
+      "name": "GHL - SMS Hot Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1800, 140],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "GHL API Key"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "sendMessage",
+        "channel": {
+          "mode": "name",
+          "value": "#leads"
+        },
+        "text": "=:fire: *Hot Lead — Immediate Action Required*\n\n*Name:* {{ $('Parse Classification').first().json.contact.firstName }} {{ $('Parse Classification').first().json.contact.lastName }}\n*Phone:* {{ $('Parse Classification').first().json.contact.phone }}\n*Email:* {{ $('Parse Classification').first().json.contact.email }}\n*Source:* {{ $('Parse Classification').first().json.contact.source }}\n*Intent:* {{ $('Parse Classification').first().json.classification.intent }}\n*Score:* {{ $('Parse Classification').first().json.classification.lead_score }}/10\n*Why:* {{ $('Parse Classification').first().json.classification.score_reasoning }}\n*Recommended:* {{ $('Parse Classification').first().json.classification.recommended_action }}\n\n_AI-generated SMS already sent. Follow up within 5 minutes._"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-888888888888",
+      "name": "Slack - Hot Lead Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2060, 140],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "",
+          "name": "Slack Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{ $('Parse Classification').first().json.contact.id }}/campaigns/{{ $env.GHL_NURTURE_WORKFLOW_ID || 'YOUR_WORKFLOW_ID' }}/schedule",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'email', subject: $('Parse Classification').first().json.classification.personalized_email_subject, body: $('Parse Classification').first().json.classification.personalized_email_body }) }}"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-999999999999",
+      "name": "GHL - Email Nurture",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1800, 340],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "GHL API Key"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Log cold/spam leads for review\nconst data = $('Parse Classification').first().json;\nreturn [{\n  json: {\n    status: data.classification.urgency === 'spam' ? 'marked_spam' : 'cold_lead_logged',\n    contact: `${data.contact.firstName} ${data.contact.lastName}`.trim(),\n    score: data.classification.lead_score,\n    intent: data.classification.intent,\n    reasoning: data.classification.score_reasoning,\n    note: data.classification.urgency === 'spam'\n      ? 'Contact flagged as spam. No outreach sent.'\n      : 'Cold lead — no immediate action. Review in weekly pipeline review.'\n  }\n}];"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-aaaaaaaaaaaa",
+      "name": "Log Cold/Spam",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1800, 520]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, contact_id: $('Normalize Contact Data').first().json.contact.id, classification: $('Parse Classification').first().json.classification.intent, urgency: $('Parse Classification').first().json.classification.urgency, lead_score: $('Parse Classification').first().json.classification.lead_score, action_taken: $('Parse Classification').first().json.classification.recommended_action }) }}"
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-bbbbbbbbbbbb",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2320, 300]
+    }
+  ],
+  "connections": {
+    "GHL Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Contact Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Contact Data": {
+      "main": [
+        [
+          {
+            "node": "Claude - Classify & Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Classify & Route": {
+      "main": [
+        [
+          {
+            "node": "Parse Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Classification": {
+      "main": [
+        [
+          {
+            "node": "GHL - Update Contact Tags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GHL - Update Contact Tags": {
+      "main": [
+        [
+          {
+            "node": "Route by Urgency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Urgency": {
+      "main": [
+        [
+          {
+            "node": "GHL - SMS Hot Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GHL - Email Nurture",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Cold/Spam",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GHL - SMS Hot Lead": {
+      "main": [
+        [
+          {
+            "node": "Slack - Hot Lead Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Hot Lead Alert": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GHL - Email Nurture": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Cold/Spam": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "AI",
+      "id": "1"
+    },
+    {
+      "name": "GoHighLevel",
+      "id": "6"
+    },
+    {
+      "name": "Lead Routing",
+      "id": "7"
+    }
+  ]
+}
